@@ -1,0 +1,455 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <title>GA – Ajuste de Proyectil</title>
+  <!-- Chart.js para la gráfica -->
+  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+  <style>
+    body {
+      margin: 0;
+      font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      background: #050019;
+      color: #ffffff;
+    }
+    .container {
+      max-width: 1100px;
+      margin: 0 auto;
+      padding: 20px 16px 60px;
+    }
+    h1 {
+      text-align: center;
+      margin-bottom: 10px;
+    }
+    h2 {
+      margin-top: 30px;
+    }
+    .card {
+      background: rgba(255,255,255,0.03);
+      border-radius: 12px;
+      padding: 16px 18px;
+      margin-top: 16px;
+      box-shadow: 0 0 20px rgba(255,0,255,0.08);
+      border: 1px solid rgba(255,255,255,0.05);
+    }
+    input[type="file"] {
+      margin-top: 8px;
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      margin-top: 10px;
+      font-size: 0.85rem;
+    }
+    th, td {
+      border: 1px solid rgba(255,255,255,0.1);
+      padding: 4px 6px;
+      text-align: right;
+    }
+    th {
+      background: rgba(255,255,255,0.05);
+      text-align: center;
+    }
+    .pill {
+      display: inline-block;
+      padding: 4px 10px;
+      border-radius: 999px;
+      background: linear-gradient(90deg,#ff4bff,#7b5cff);
+      color: white;
+      font-size: 0.8rem;
+      margin-left: 6px;
+    }
+    .eq-box {
+      font-family: "Courier New", monospace;
+      background: rgba(0,0,0,0.35);
+      border-radius: 8px;
+      padding: 10px 12px;
+      margin-top: 6px;
+      overflow-x: auto;
+      font-size: 0.9rem;
+    }
+    .error {
+      color: #ff8080;
+      margin-top: 6px;
+    }
+    canvas {
+      background: rgba(0,0,0,0.25);
+      border-radius: 10px;
+      margin-top: 12px;
+    }
+    .flex {
+      display: flex;
+      gap: 16px;
+      flex-wrap: wrap;
+    }
+    .flex > div {
+      flex: 1 1 320px;
+    }
+    small {
+      color: #bbbbff;
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <h1>Ajuste de un Proyectil con Algoritmo Genético</h1>
+    <p style="text-align:center;">
+      Carga un archivo CSV con columnas <code>t_s,x_m,y_m</code> y el sistema
+      ajustará los parámetros físicos del tiro parabólico usando un
+      <strong>Algoritmo Genético</strong>.
+    </p>
+
+    <!-- CARGA DE ARCHIVO -->
+    <div class="card">
+      <h2>1. Cargar datos</h2>
+      <p>Selecciona tu archivo CSV (primera fila = cabeceras).</p>
+      <input type="file" id="fileInput" accept=".csv" />
+      <div id="fileInfo"></div>
+      <div id="previewTable"></div>
+      <div id="loadError" class="error"></div>
+    </div>
+
+    <!-- RESULTADOS GA -->
+    <div class="card">
+      <h2>2. Resultados del Algoritmo Genético <span class="pill">GA</span></h2>
+      <div id="resultsText">
+        <p>Aún no se ha ejecutado el algoritmo. Carga un archivo para comenzar.</p>
+      </div>
+      <div class="eq-box" id="eqBox"></div>
+    </div>
+
+    <!-- GRÁFICAS -->
+    <div class="card">
+      <h2>3. Gráficas</h2>
+      <div class="flex">
+        <div>
+          <h3>Trayectoria y(x)</h3>
+          <small>Puntos: datos del CSV. Línea: modelo ajustado por GA.</small>
+          <canvas id="chartXY" height="300"></canvas>
+        </div>
+        <div>
+          <h3>Evolución del error (MSE)</h3>
+          <small>El GA reduce el error generación a generación.</small>
+          <canvas id="chartError" height="300"></canvas>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    // ==============================
+    //   UTILIDAD: PARSEAR CSV
+    // ==============================
+    function parseCSV(text) {
+      const rows = text.trim().split(/\r?\n/);
+      const headers = rows[0].split(",");
+      const data = rows.slice(1).map(r => r.split(","));
+      return { headers, data };
+    }
+
+    // ==============================
+    //   MODELO FÍSICO
+    // ==============================
+    const g = 9.8; // m/s^2
+
+    function yFromX(x, v0, thetaDeg) {
+      const th = thetaDeg * Math.PI / 180;
+      return x * Math.tan(th) - (g / (2 * v0 * v0 * Math.cos(th) ** 2)) * x * x;
+    }
+
+    function xFromT(t, v0, thetaDeg) {
+      const th = thetaDeg * Math.PI / 180;
+      return v0 * Math.cos(th) * t;
+    }
+
+    function yFromT(t, v0, thetaDeg) {
+      const th = thetaDeg * Math.PI / 180;
+      return v0 * Math.sin(th) * t - 0.5 * g * t * t;
+    }
+
+    // ==============================
+    //   GA: REPRESENTACIÓN INDIVIDUO
+    //   ind = { v0, theta }
+    // ==============================
+    function createIndividual() {
+      return {
+        v0: 10 + Math.random() * 50,   // 10–60 m/s
+        theta: 10 + Math.random() * 70 // 10–80°
+      };
+    }
+
+    function fitness(ind, xData, yData) {
+      let mse = 0;
+      for (let i = 0; i < xData.length; i++) {
+        const yPred = yFromX(xData[i], ind.v0, ind.theta);
+        const diff = yPred - yData[i];
+        mse += diff * diff;
+      }
+      mse /= xData.length;
+      return -mse; // GA maximiza
+    }
+
+    function tournament(pop, k, xData, yData) {
+      const chosen = [];
+      for (let i = 0; i < k; i++) {
+        chosen.push(pop[Math.floor(Math.random() * pop.length)]);
+      }
+      chosen.sort((a, b) => fitness(b, xData, yData) - fitness(a, xData, yData));
+      return { v0: chosen[0].v0, theta: chosen[0].theta };
+    }
+
+    function crossover(p1, p2) {
+      const alpha = Math.random();
+      const h1 = {
+        v0: alpha * p1.v0 + (1 - alpha) * p2.v0,
+        theta: alpha * p1.theta + (1 - alpha) * p2.theta
+      };
+      const h2 = {
+        v0: (1 - alpha) * p1.v0 + alpha * p2.v0,
+        theta: (1 - alpha) * p1.theta + alpha * p2.theta
+      };
+      return [h1, h2];
+    }
+
+    function mutate(ind, pMut = 0.3) {
+      const out = { ...ind };
+      if (Math.random() < pMut) {
+        out.v0 += (Math.random() * 2 - 1) * 1.0;     // +/-1 m/s
+        out.theta += (Math.random() * 2 - 1) * 1.0;  // +/-1 grado
+        out.v0 = Math.min(Math.max(out.v0, 5), 80);
+        out.theta = Math.min(Math.max(out.theta, 5), 85);
+      }
+      return out;
+    }
+
+    // ==============================
+    //   GA PRINCIPAL
+    // ==============================
+    function runGA(xData, yData, generations = 80, popSize = 40) {
+      let population = Array.from({ length: popSize }, () => createIndividual());
+      const bestHistory = [];
+      const mseHistory = [];
+
+      for (let gen = 0; gen < generations; gen++) {
+        // ordenar por fitness
+        population.sort((a, b) => fitness(b, xData, yData) - fitness(a, xData, yData));
+        const best = { ...population[0] };
+        const bestFit = fitness(best, xData, yData);
+        bestHistory.push(best);
+        mseHistory.push(-bestFit);
+
+        // nueva población con elitismo
+        const newPop = [best];
+        while (newPop.length < popSize) {
+          const p1 = tournament(population, 3, xData, yData);
+          const p2 = tournament(population, 3, xData, yData);
+          let [h1, h2] = crossover(p1, p2);
+          h1 = mutate(h1);
+          h2 = mutate(h2);
+          newPop.push(h1);
+          if (newPop.length < popSize) newPop.push(h2);
+        }
+        population = newPop;
+      }
+
+      // mejor individuo final
+      population.sort((a, b) => fitness(b, xData, yData) - fitness(a, xData, yData));
+      const best = { ...population[0] };
+      return { best, mseHistory };
+    }
+
+    // ==============================
+    //   MANEJO DEL ARCHIVO
+    // ==============================
+    let chartXY = null;
+    let chartError = null;
+
+    document.getElementById("fileInput").addEventListener("change", function () {
+      const file = this.files[0];
+      const infoDiv = document.getElementById("fileInfo");
+      const previewDiv = document.getElementById("previewTable");
+      const errDiv = document.getElementById("loadError");
+      const resDiv = document.getElementById("resultsText");
+      const eqBox = document.getElementById("eqBox");
+
+      infoDiv.textContent = "";
+      previewDiv.innerHTML = "";
+      errDiv.textContent = "";
+      resDiv.innerHTML = "<p>Ejecutando Algoritmo Genético...</p>";
+      eqBox.textContent = "";
+
+      if (!file) return;
+
+      infoDiv.innerHTML = `<p><strong>Archivo:</strong> ${file.name}</p>`;
+
+      const reader = new FileReader();
+      reader.onload = function (e) {
+        try {
+          const text = e.target.result;
+          const { headers, data } = parseCSV(text);
+
+          // esperamos cabeceras t_s,x_m,y_m (o similares)
+          const findCol = (candidates, defaultIndex) => {
+            let idx = -1;
+            headers.forEach((h, i) => {
+              const name = h.trim().toLowerCase();
+              if (candidates.some(c => name.includes(c))) {
+                idx = i;
+              }
+            });
+            if (idx === -1) idx = defaultIndex;
+            return idx;
+          };
+
+          const iT = findCol(["t", "tiempo"], 0);
+          const iX = findCol(["x"], 1);
+          const iY = findCol(["y"], 2);
+
+          const tData = [];
+          const xData = [];
+          const yData = [];
+
+          data.forEach(row => {
+            if (row.length <= Math.max(iT, iX, iY)) return;
+            const t = parseFloat(row[iT]);
+            const x = parseFloat(row[iX]);
+            const y = parseFloat(row[iY]);
+            if (Number.isFinite(t) && Number.isFinite(x) && Number.isFinite(y)) {
+              tData.push(t);
+              xData.push(x);
+              yData.push(y);
+            }
+          });
+
+          if (xData.length < 5) {
+            throw new Error("No se pudieron leer suficientes datos numéricos.");
+          }
+
+          // preview en tabla
+          let html = "<table><thead><tr>";
+          headers.forEach(h => html += `<th>${h}</th>`);
+          html += "</tr></thead><tbody>";
+          data.slice(0, 8).forEach(row => {
+            html += "<tr>";
+            headers.forEach((_, j) => {
+              html += `<td>${row[j] ?? ""}</td>`;
+            });
+            html += "</tr>";
+          });
+          html += "</tbody></table>";
+          previewDiv.innerHTML = html;
+
+          // =======================
+          //    CORRER GA
+          // =======================
+          const generations = 80;
+          const { best, mseHistory } = runGA(xData, yData, generations, 40);
+
+          const v0 = best.v0;
+          const theta = best.theta;
+
+          // texto de resultados
+          const mseFinal = mseHistory[mseHistory.length - 1];
+
+          resDiv.innerHTML = `
+            <p><strong>Mejor solución encontrada por el GA</strong></p>
+            <ul>
+              <li>Velocidad inicial aproximada: <strong>${v0.toFixed(3)} m/s</strong></li>
+              <li>Ángulo de lanzamiento aproximado: <strong>${theta.toFixed(3)}°</strong></li>
+              <li>Error cuadrático medio final (MSE): <strong>${mseFinal.toFixed(4)}</strong></li>
+            </ul>
+          `;
+
+          // ecuación
+          eqBox.textContent =
+            `y(x) = x·tan(${theta.toFixed(2)}°) - [ g / ( 2·${v0.toFixed(2)}²·cos²(${theta.toFixed(2)}°) ) ] · x²`;
+
+          // =======================
+          //   GRÁFICA y(x)
+          // =======================
+          const yFit = xData.map(x => yFromX(x, v0, theta));
+          const xyLabels = xData;
+
+          const ctxXY = document.getElementById("chartXY").getContext("2d");
+          if (chartXY) chartXY.destroy();
+          chartXY = new Chart(ctxXY, {
+            type: "scatter",
+            data: {
+              datasets: [
+                {
+                  label: "Datos (CSV)",
+                  data: xData.map((x, i) => ({ x, y: yData[i] })),
+                  pointRadius: 3,
+                  showLine: false,
+                  borderColor: "#5ad8ff",
+                  backgroundColor: "#5ad8ff"
+                },
+                {
+                  label: "Ajuste GA",
+                  data: xData.map((x, i) => ({ x, y: yFit[i] })),
+                  pointRadius: 0,
+                  borderWidth: 2,
+                  borderColor: "#ff6cff",
+                  backgroundColor: "#ff6cff",
+                  showLine: true
+                }
+              ]
+            },
+            options: {
+              responsive: true,
+              scales: {
+                x: { type: "linear", title: { display: true, text: "x (m)", color: "#ffffff" }, ticks:{color:"#ffffff"}, grid:{color:"rgba(255,255,255,0.1)"} },
+                y: { title: { display: true, text: "y (m)", color: "#ffffff" }, ticks:{color:"#ffffff"}, grid:{color:"rgba(255,255,255,0.1)"} }
+              },
+              plugins: {
+                legend: { labels: { color: "#ffffff" } },
+                title: {
+                  display: false
+                }
+              }
+            }
+          });
+
+          // =======================
+          //   GRÁFICA ERROR
+          // =======================
+          const ctxErr = document.getElementById("chartError").getContext("2d");
+          if (chartError) chartError.destroy();
+          chartError = new Chart(ctxErr, {
+            type: "line",
+            data: {
+              labels: mseHistory.map((_, i) => i + 1),
+              datasets: [{
+                label: "MSE",
+                data: mseHistory,
+                borderColor: "#ff6cff",
+                backgroundColor: "rgba(255,108,255,0.3)",
+                tension: 0.2,
+                pointRadius: 0
+              }]
+            },
+            options: {
+              responsive: true,
+              scales: {
+                x: { title: { display: true, text: "Generación", color: "#ffffff" }, ticks:{color:"#ffffff"}, grid:{color:"rgba(255,255,255,0.1)"} },
+                y: { title: { display: true, text: "Error cuadrático medio", color: "#ffffff" }, ticks:{color:"#ffffff"}, grid:{color:"rgba(255,255,255,0.1)"} }
+              },
+              plugins: {
+                legend: { labels: { color: "#ffffff" } }
+              }
+            }
+          });
+
+        } catch (err) {
+          console.error(err);
+          document.getElementById("loadError").textContent =
+            "Error al leer el archivo: " + err.message;
+          document.getElementById("resultsText").innerHTML =
+            "<p>No se pudo ejecutar el GA debido a un error en los datos.</p>";
+        }
+      };
+      reader.readAsText(file);
+    });
+  </script>
+</body>
+</html>
